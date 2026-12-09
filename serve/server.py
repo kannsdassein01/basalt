@@ -35,6 +35,7 @@ from serve.config import (build_parser, check_engine_flags, cpu_backends_from,  
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
 from serve.cpu_backend import CpuBackend  # noqa: E402
+from serve.cpu_engine import CpuEngine  # noqa: E402
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
@@ -614,9 +615,19 @@ def main() -> int:
                           int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
                          for m, _, file_engine, cli_engine in settings])
     # the entries become CpuBackend relays under the shared request ceiling
-    router = Router([], shared=shared, registry=registry,
-                    backends=[CpuBackend(entry, shared.max_payload) for entry in backends])
+    cpu_bes = [CpuBackend(entry, shared.max_payload) for entry in backends]
+    cpu_engines = []
+    for be, entry in zip(cpu_bes, backends):
+        if entry.get("process"):                       # supervised: the engine is the ONE authority (V4-7)
+            engine = CpuEngine(be, entry["process"])
+            be.attach_engine(engine)
+            cpu_engines.append(engine)
+    router = Router([], shared=shared, registry=registry, backends=cpu_bes)
     httpd = serve(router, host=a.host, port=a.port)
+    # the server listens first (V4-20): each engine starts in its own daemon thread, never raising (V4-6)
+    for engine in cpu_engines:
+        threading.Thread(target=engine.start_engine, daemon=True,
+                         name=f"cpu-engine-start-{engine.be.name}").start()
     here = url_host(a.host)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
     print(tagged("ready", f"http://{here}:{a.port}/v1  openai+anthropic  stats http://{here}:{a.port}/"
@@ -799,7 +810,7 @@ def main() -> int:
         if not rc:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
-        closers = [router.stop, httpd.shutdown]
+        closers = [router.stop, httpd.shutdown] + [eng.stop for eng in cpu_engines]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
         for close in filter(None, closers):
