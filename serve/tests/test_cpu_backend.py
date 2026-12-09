@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.config import build_parser, load_config_file  # noqa: E402
+from serve.cpu_backend import CpuBackend  # noqa: E402
 
 TMP = tempfile.TemporaryDirectory()
 
@@ -75,6 +76,25 @@ class ConfigBackends(unittest.TestCase):
     def test_config_rejects_nonpositive_body_limit(self):
         self.rejects(entry(body_limit=0), "body_limit")
         self.rejects(entry(body_limit=-5), "body_limit")
+
+
+class BackendMatch(unittest.TestCase):
+    def test_backend_match(self):
+        be = CpuBackend(entry(), shared_max_payload=256 * 1024 * 1024)
+        self.assertTrue(be.handles_path("/v1/systemone"))
+        self.assertFalse(be.handles_path("/v1/chat/completions"))
+        self.assertTrue(be.handles_model("pplx-decider"))
+        self.assertFalse(be.handles_model("qwen4"))
+        self.assertFalse(be.handles_model(None))
+        self.assertFalse(be.handles_model(""))
+        self.assertEqual(be.timeout_s, 30.0)
+        # routes/models optional; body_limit defaults to the shared request ceiling
+        bare = CpuBackend({"name": "x", "urls": ["http://127.0.0.1:1"]}, 1024)
+        self.assertFalse(bare.handles_path("/v1/systemone"))
+        self.assertFalse(bare.handles_model("m"))
+        self.assertEqual(bare.body_limit, 1024)
+        capped = CpuBackend(entry(body_limit=4096), shared_max_payload=1024)
+        self.assertEqual(capped.body_limit, 4096)
 
 
 if __name__ == "__main__":
