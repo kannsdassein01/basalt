@@ -42,6 +42,40 @@ class ConfigBackends(unittest.TestCase):
         cfg = load_config_file(conf({"version": 2, "models": [{"model": "m.basalt"}]}), build_parser())
         self.assertEqual(cfg.backends, [])
 
+    def rejects(self, entries, needle):
+        if not isinstance(entries, list):
+            entries = [entries]
+        with self.assertRaises(ValueError) as cm:
+            load_config_file(backends_cfg(entries), build_parser())
+        self.assertIn("backends[", str(cm.exception))
+        self.assertIn(needle, str(cm.exception))
+
+    def test_config_rejects_missing_name(self):
+        e = entry()
+        del e["name"]
+        self.rejects(e, '"name"')
+
+    def test_config_rejects_duplicate_name(self):
+        self.rejects([entry(), entry()], "duplicate")
+
+    def test_config_rejects_empty_urls(self):
+        self.rejects(entry(urls=[]), "urls")
+
+    def test_config_rejects_non_http_url(self):
+        self.rejects(entry(urls=["ftp://127.0.0.1:8093"]), "urls")
+
+    def test_config_rejects_route_without_slash(self):
+        self.rejects(entry(routes=["v1/systemone"]), 'routes')
+
+    def test_config_rejects_nonpositive_timeout_s(self):
+        self.rejects(entry(timeout_s=0), "timeout_s")
+        self.rejects(entry(timeout_s=-1), "timeout_s")
+        self.rejects(entry(timeout_s=True), "timeout_s")
+
+    def test_config_rejects_nonpositive_body_limit(self):
+        self.rejects(entry(body_limit=0), "body_limit")
+        self.rejects(entry(body_limit=-5), "body_limit")
+
 
 if __name__ == "__main__":
     unittest.main()
