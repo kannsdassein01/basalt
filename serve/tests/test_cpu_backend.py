@@ -1,6 +1,7 @@
-"""CPU sidecar backends: the config's "backends" key and the CpuBackend relay class."""
+"""CPU sidecar backends: the config's "backends" key, the CpuBackend relay class, the handler's relay hook."""
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import sys
@@ -13,6 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.config import build_parser, load_config_file  # noqa: E402
 from serve.cpu_backend import BackendError, CpuBackend  # noqa: E402
+from serve.handler import serve  # noqa: E402
+from serve.router import Router  # noqa: E402
+from serve.startup import Shared  # noqa: E402
 
 TMP = tempfile.TemporaryDirectory()
 SHARED_MAX_PAYLOAD = 256 * 1024 * 1024
@@ -226,6 +230,83 @@ class RelayFailover(unittest.TestCase):
         self.assertEqual(data, b'{"error": "overloaded"}')             # the upstream body passes through
         self.assertEqual(len(up.seen), 1)                              # exactly one request: no retry (BS8)
         self.assertEqual(be.errors, 1)
+
+
+def relay_server(backends, **shared_attrs):
+    """A running Basalt whose router holds `backends`; (httpd, port, router)."""
+    shared = Shared(None)
+    for key, value in shared_attrs.items():
+        setattr(shared, key, value)
+    router = Router([], shared=shared, registry=None, backends=backends)
+    httpd = serve(router, port=0)
+    return httpd, httpd.server_address[1], router
+
+
+def stop(httpd):
+    httpd.shutdown()
+    httpd.server_close()
+
+
+class HandlerRelay(unittest.TestCase):
+    """The handler's fork hook: a backend's route or model relays to the backend; Basalt serves nothing."""
+
+    PAYLOAD = b'{"noul": 0.5}'
+
+    def setUp(self):
+        self.up = MockUpstream(lambda path, method, body: (200, "application/json", self.PAYLOAD))
+        self.addCleanup(self.up.close)
+
+    def backend(self, **extra):
+        return CpuBackend(entry(urls=[self.up.url], **extra), shared_max_payload=SHARED_MAX_PAYLOAD)
+
+    def post(self, port, target, body=b"{}", headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.addCleanup(c.close)
+        c.request("POST", target, body=body, headers=headers or {"Content-Type": "application/json"})
+        r = c.getresponse()
+        return r.status, r.read()
+
+    def test_handler_relays_route(self):
+        be = self.backend()
+        httpd, port, router = relay_server([be])
+        self.addCleanup(stop, httpd)
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode()
+        status, data = self.post(port, "/v1/systemone?x=1", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, self.PAYLOAD)
+        seen = self.up.seen[0]
+        self.assertEqual(seen["path"], "/v1/systemone?x=1")       # F7: the raw target, query and all
+        self.assertEqual(seen["body"], body)                     # F1: the body the handler read once
+        self.assertEqual(be.relayed, 1)
+        self.assertEqual(router.running, 0)                      # no turn taken, no slot held
+        self.assertEqual(len(router.queue), 0)
+
+    def test_handler_relay_header_order(self):
+        # V4-2: the reply starts with the status line, not a header
+        be = self.backend()
+        httpd, port, _ = relay_server([be])
+        self.addCleanup(stop, httpd)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+            s.sendall((f"POST /v1/systemone HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n"
+                       "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n").encode() + b"{}")
+            raw = b""
+            while chunk := s.recv(65536):
+                raw += chunk
+        self.assertTrue(raw.startswith(b"HTTP/1."), raw[:80])
+        self.assertIn(self.PAYLOAD, raw)
+
+    def test_handler_relay_request_413(self):
+        be = self.backend(body_limit=1024)
+        httpd, port, _ = relay_server([be])
+        self.addCleanup(stop, httpd)
+        body = json.dumps({"model": "pplx-decider", "pad": "x" * 2048}).encode()
+        status, data = self.post(port, "/v1/systemone", body)
+        self.assertEqual(status, 413)                            # V4-8: the per-backend request cap, post-match
+        error = json.loads(data)["error"]
+        self.assertEqual(error["type"], "invalid_request_error")
+        self.assertIn("decider", error["message"])
+        self.assertEqual(self.up.seen, [])                       # never reached the backend
+        self.assertEqual(be.relayed, 0)
 
 
 if __name__ == "__main__":

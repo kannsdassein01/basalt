@@ -29,6 +29,7 @@ from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
+from serve.cpu_backend import BackendError
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, finish_reason, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
@@ -40,6 +41,7 @@ from serve.router import POOL_PREFIX_CHARS, Router
 from serve.startup import RETRY_AFTER_S
 from serve.service import LOG_FIRST_LINES, LOG_MAX_LINES, QUEUE_BEAT_S, Service, _debug_req
 from serve.api.structured import anthropic_format, check_format
+from serve.util.console import tagged
 from serve.util.text import stop_strings
 from serve.util.ui_state import UIState, stream_state
 
@@ -701,9 +703,38 @@ def make_handler(target: Service | Router):
                 return
             try:
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
-                req = json.loads(self._body(body_limit) or b"{}")
+                raw = self._body(body_limit)          # read once (F1): the body is the relay's payload too
+                req = json.loads(raw or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                # CPU backend relay (BS9: first match in config order), before model resolution: a relayed
+                # request takes no turn, holds no slot and touches no VRAM state.
+                for be in router.cpu_backends:
+                    if not (be.handles_path(path) or be.handles_model(req.get("model"))):
+                        continue
+                    if len(raw) > be.body_limit:      # V4-8: the per-backend request cap, post-match
+                        self._json(413, {"error": {"type": "invalid_request_error",
+                                                   "message": f"backend {be.name!r}: request body exceeds body_limit"}})
+                        return
+                    if req.get("stream"):
+                        self._json(501, {"error": {"type": "invalid_request_error",
+                                                   "message": f"stream relay is not implemented; call {be.urls[0]}{self.path} directly"}})
+                        return
+                    try:
+                        status, ctype, data = be.relay("POST", self.path, raw, self.headers)   # raw target (F7), allowlist (F6)
+                    except BackendError as e:
+                        print(tagged("relay", f"{be.name}: {self.path} -> {e.status}"), flush=True)
+                        self._json(e.status, {"error": {"type": "server_error", "message": str(e)}})
+                        return
+                    print(tagged("relay", f"{be.name}: {self.path} -> {status}"), flush=True)   # BS11
+                    # header order as _json (V4-2): send_response before every send_header
+                    self.send_response(status)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(data)))
+                    self._cors()                      # F8: after send_response, before end_headers
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if path in ("/sleep", "/wake"):
                     if req:
                         raise ValueError("send an empty JSON object")

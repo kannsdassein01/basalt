@@ -74,10 +74,12 @@ def load_failure(name: str, e: Exception) -> Exception:
 
 
 class Router:
-    def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None):
+    def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None,
+                 *, pools=None, backends=None):
         """`cache_mib` is the model cache's budget (0: off); `ram_floor_mib` the available RAM under which the least
         recently used parked model is ended. With a `registry` the services come later, one `add_service` each, while
-        `shared` (the settings every model shares) is all the router has; without one the first service holds them."""
+        `shared` (the settings every model shares) is all the router has; without one the first service holds them.
+        `backends` are the CPU sidecar relays, in config order."""
         self.services = list(services)
         self.pools = pools or {}
         self.engines = [r for s in self.services for r in self.replicas_for(s)]
@@ -105,6 +107,7 @@ class Router:
         self.stopping = False
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
+        self.cpu_backends = list(backends or [])        # the CPU sidecar relays, in config order (F4)
 
     def replicas_for(self, svc):
         return self.pools.get(svc, (svc,))
