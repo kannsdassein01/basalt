@@ -182,5 +182,51 @@ class RelayPassthrough(unittest.TestCase):
         self.assertEqual(cm.exception.status, 413)
 
 
+class RelayFailover(unittest.TestCase):
+    def test_relay_failover_5xx(self):
+        bad = MockUpstream(lambda path, method, body: (503, "application/json", b'{"error": "down"}'))
+        good = MockUpstream(lambda path, method, body: (200, "application/json", b'{"noul": 0.5}'))
+        self.addCleanup(bad.close)
+        self.addCleanup(good.close)
+        be = CpuBackend(entry(urls=[bad.url, good.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        status, ctype, data = be.relay("POST", "/v1/systemone", b"{}", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b'{"noul": 0.5}')
+        self.assertEqual(len(bad.seen), 1)                             # one try per url, no retry (BS8)
+        self.assertEqual(len(good.seen), 1)
+        self.assertEqual(be.errors, 0)
+        self.assertEqual(be.relayed, 1)
+
+    def test_relay_failover_connect(self):
+        good = MockUpstream(lambda path, method, body: (200, "application/json", b'{"noul": 0.5}'))
+        self.addCleanup(good.close)
+        be = CpuBackend(entry(urls=[dead_url(), good.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        status, ctype, data = be.relay("POST", "/v1/systemone", b"{}", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b'{"noul": 0.5}')
+        self.assertEqual(len(good.seen), 1)
+
+    def test_relay_all_down(self):
+        be = CpuBackend(entry(urls=[dead_url()]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        status, ctype, data = be.relay("POST", "/v1/systemone", b"{}", {})
+        self.assertEqual(status, 502)
+        self.assertEqual(ctype, "application/json")
+        shape = json.loads(data)                                       # Basalt's error taxonomy
+        self.assertEqual(shape["error"]["type"], "server_error")
+        self.assertIn("unreachable", shape["error"]["message"])
+        self.assertEqual(be.errors, 1)
+        self.assertEqual(be.relayed, 0)
+
+    def test_relay_no_retry(self):
+        up = MockUpstream(lambda path, method, body: (503, "application/json", b'{"error": "overloaded"}'))
+        self.addCleanup(up.close)
+        be = CpuBackend(entry(urls=[up.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        status, ctype, data = be.relay("POST", "/v1/systemone", b"{}", {})
+        self.assertEqual(status, 503)                                  # the last status, not a fresh 502
+        self.assertEqual(data, b'{"error": "overloaded"}')             # the upstream body passes through
+        self.assertEqual(len(up.seen), 1)                              # exactly one request: no retry (BS8)
+        self.assertEqual(be.errors, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
