@@ -20,6 +20,7 @@ from serve.startup import Shared  # noqa: E402
 
 TMP = tempfile.TemporaryDirectory()
 SHARED_MAX_PAYLOAD = 256 * 1024 * 1024
+RELAY_KEY = "relay-test-key"      # fixture key for the auth tests, never a credential
 
 
 def conf(obj) -> str:
@@ -247,6 +248,17 @@ def stop(httpd):
     httpd.server_close()
 
 
+def post_to(port, target, body=b"{}", headers=None):
+    """(status, body) of a POST to a running Basalt on `port`."""
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        c.request("POST", target, body=body, headers=headers or {"Content-Type": "application/json"})
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+
 class HandlerRelay(unittest.TestCase):
     """The handler's fork hook: a backend's route or model relays to the backend; Basalt serves nothing."""
 
@@ -260,11 +272,7 @@ class HandlerRelay(unittest.TestCase):
         return CpuBackend(entry(urls=[self.up.url], **extra), shared_max_payload=SHARED_MAX_PAYLOAD)
 
     def post(self, port, target, body=b"{}", headers=None):
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        self.addCleanup(c.close)
-        c.request("POST", target, body=body, headers=headers or {"Content-Type": "application/json"})
-        r = c.getresponse()
-        return r.status, r.read()
+        return post_to(port, target, body, headers)
 
     def test_handler_relays_route(self):
         be = self.backend()
@@ -307,6 +315,67 @@ class HandlerRelay(unittest.TestCase):
         self.assertIn("decider", error["message"])
         self.assertEqual(self.up.seen, [])                       # never reached the backend
         self.assertEqual(be.relayed, 0)
+
+
+class RelayAuthPrecedence(unittest.TestCase):
+    """F5/BS9/BS10: the global API-key gate runs before the relay; the first match in config order wins,
+    and matching happens before model resolution."""
+
+    PAYLOAD = b'{"noul": 0.5}'
+
+    def setUp(self):
+        self.up = MockUpstream(lambda path, method, body: (200, "application/json", self.PAYLOAD))
+        self.addCleanup(self.up.close)
+
+    def test_relay_requires_key(self):
+        be = CpuBackend(entry(urls=[self.up.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        httpd, port, _ = relay_server([be], api_key=RELAY_KEY)
+        self.addCleanup(stop, httpd)
+        status, data = post_to(port, "/v1/systemone")                      # no key: the gate, before the hook
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(data)["error"]["type"], "authentication_error")
+        self.assertEqual(self.up.seen, [])                                 # the backend was not reached
+        status, data = post_to(port, "/v1/systemone", headers={"Authorization": "Bearer " + RELAY_KEY})
+        self.assertEqual(status, 200)
+        self.assertEqual(data, self.PAYLOAD)
+        status, data = post_to(port, "/v1/systemone", headers={"x-api-key": RELAY_KEY})
+        self.assertEqual(status, 200)
+        self.assertEqual(data, self.PAYLOAD)
+        self.assertEqual(len(self.up.seen), 2)
+
+    def test_relay_key_state_off(self):
+        be = CpuBackend(entry(urls=[self.up.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        httpd, port, _ = relay_server([be])                                # BS10: no --api-key, the gate is inert
+        self.addCleanup(stop, httpd)
+        status, data = post_to(port, "/v1/systemone")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, self.PAYLOAD)
+        self.assertEqual(len(self.up.seen), 1)
+
+    def test_match_precedence(self):
+        first = MockUpstream(lambda path, method, body: (200, "application/json", b'{"who": "first"}'))
+        second = MockUpstream(lambda path, method, body: (200, "application/json", b'{"who": "second"}'))
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        one = CpuBackend(entry(name="one", urls=[first.url], routes=["/v1/systemone"], models=[]),
+                         shared_max_payload=SHARED_MAX_PAYLOAD)
+        two = CpuBackend(entry(name="two", urls=[second.url], routes=[], models=["pplx-decider"]),
+                         shared_max_payload=SHARED_MAX_PAYLOAD)
+        httpd, port, _ = relay_server([one, two])
+        self.addCleanup(stop, httpd)
+        # BS9: two backends claim the route, the first in config order answers
+        status, data = post_to(port, "/v1/systemone", json.dumps({"model": "pplx-decider"}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b'{"who": "first"}')
+        # the match happens before model resolution: no model named pplx-decider is registered here
+        status, data = post_to(port, "/v1/chat/completions", json.dumps({"model": "pplx-decider"}).encode())
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b'{"who": "second"}')
+        # nothing matches: Basalt serves it itself (503: the empty server is still starting)
+        status, _ = post_to(port, "/v1/chat/completions", json.dumps({"model": "other"}).encode())
+        self.assertEqual(status, 503)
+        self.assertEqual(len(first.seen), 1)
+        self.assertEqual(len(second.seen), 1)
 
 
 if __name__ == "__main__":
