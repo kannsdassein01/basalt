@@ -243,7 +243,8 @@ class Router:
         m["live"]["queued"] += len(waiting)
         m["live"]["queue"] = m["live"]["queue"] + waiting
         startup = {"startup": self.registry.status()} if self.registry is not None else {}
-        return {**m, "models": self.models(), "swap": self.swap_status(), **startup}
+        return {**m, "models": self.models(), "swap": self.swap_status(),
+                "backends": [b.snapshot() for b in self.cpu_backends], **startup}
 
     def prom_snapshot(self, svc) -> dict:
         """Prometheus snapshot for `svc`, summing engine-scoped counters across pooled replicas."""
