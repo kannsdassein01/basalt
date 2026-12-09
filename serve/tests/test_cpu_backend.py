@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.config import build_parser, load_config_file  # noqa: E402
-from serve.cpu_backend import CpuBackend  # noqa: E402
+from serve.cpu_backend import BackendError, CpuBackend  # noqa: E402
 
 TMP = tempfile.TemporaryDirectory()
+SHARED_MAX_PAYLOAD = 256 * 1024 * 1024
 
 
 def conf(obj) -> str:
@@ -95,6 +99,87 @@ class BackendMatch(unittest.TestCase):
         self.assertEqual(bare.body_limit, 1024)
         capped = CpuBackend(entry(body_limit=4096), shared_max_payload=1024)
         self.assertEqual(capped.body_limit, 4096)
+
+
+class MockUpstream:
+    """An http.server on a free port that records every request and answers with `respond(path, method, body)`."""
+
+    def __init__(self, respond):
+        self.seen = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def _answer(self, method):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if length else b""
+                outer.seen.append({"method": method, "path": self.path, "body": body,
+                                   "headers": {k.lower(): v for k, v in self.headers.items()}})
+                status, ctype, payload = respond(self.path, method, body)
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self):
+                self._answer("POST")
+
+            def do_GET(self):
+                self._answer("GET")
+
+            def log_message(self, format, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+def dead_url() -> str:
+    """A bound-then-released localhost port: connecting to it is refused."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return f"http://127.0.0.1:{port}"
+
+
+class RelayPassthrough(unittest.TestCase):
+    PAYLOAD = b'{"noul": 0.5}'
+
+    def test_relay_passthrough(self):
+        up = MockUpstream(lambda path, method, body: (200, "application/json", self.PAYLOAD))
+        self.addCleanup(up.close)
+        be = CpuBackend(entry(urls=[up.url]), shared_max_payload=SHARED_MAX_PAYLOAD)
+        headers = {"content-type": "application/json", "accept": "*/*", "x-api-key": "***"}
+        status, ctype, data = be.relay("POST", "/v1/systemone?x=1&y=2", b'{"state": "s"}', headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "application/json")
+        self.assertEqual(data, self.PAYLOAD)
+        seen = up.seen[0]
+        self.assertEqual(seen["path"], "/v1/systemone?x=1&y=2")        # F7: the query string survives
+        self.assertEqual(seen["body"], b'{"state": "s"}')              # F1: the body arrives as the handler read it
+        self.assertEqual(seen["headers"]["content-type"], "application/json")
+        self.assertEqual(seen["headers"]["accept"], "*/*")
+        self.assertNotIn("x-api-key", seen["headers"])                 # F6: allowlist only
+        self.assertEqual(be.relayed, 1)
+        self.assertEqual(be.errors, 0)
+
+    def test_relay_response_cap_413(self):
+        up = MockUpstream(lambda path, method, body: (200, "application/json", b"x" * 4096))
+        self.addCleanup(up.close)
+        be = CpuBackend(entry(urls=[up.url], body_limit=1024), shared_max_payload=SHARED_MAX_PAYLOAD)
+        with self.assertRaises(BackendError) as cm:                    # V4-8: body_limit caps the RESPONSE
+            be.relay("POST", "/v1/systemone", b"{}", {})
+        self.assertEqual(cm.exception.status, 413)
 
 
 if __name__ == "__main__":
