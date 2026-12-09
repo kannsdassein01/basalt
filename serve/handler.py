@@ -85,6 +85,7 @@ OWN_PAGE_ROUTES = {
     "/api/totals-reset": "totals can be reset",
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
+    "/cpu-engine": "the CPU engine can be steered",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -580,6 +581,10 @@ def make_handler(target: Service | Router):
                         self._json(404, {"error": {"message": "model not found"}})
                     else:
                         self._json(200, router.metrics(shown))
+            elif path == "/cpu-engine":
+                if not self._authorized():                  # V4-9: do_GET has no global gate; this route checks itself
+                    return
+                self._json(200, {"backends": [b.snapshot() for b in router.cpu_backends]})
             elif path == "/api/logs":
                 if self._authorized():
                     self._logs()
@@ -745,6 +750,33 @@ def make_handler(target: Service | Router):
                     if getattr(result, "reason", None):                 # a refusal: its numbers, then why
                         body = {**result.fields, "status": str(result), "reason": result.reason}
                     self._json(code, body)
+                    return
+                if path == "/cpu-engine":                       # interactive steering of a supervised engine
+                    name = req.get("backend")
+                    if not isinstance(name, str) or not name:
+                        raise ValueError("backend: a string")
+                    be = next((b for b in router.cpu_backends if b.name == name), None)
+                    engine = be._engine if be is not None else None   # V4-7: the engine hangs on its backend
+                    if engine is None:
+                        self._json(404, {"error": {"message": f"backend {name!r}: no supervised engine"}})
+                        return
+                    cores = req.get("cores")
+                    if cores is not None:
+                        if (not isinstance(cores, list) or not cores
+                                or any(isinstance(c, bool) or not isinstance(c, int) or c < 0 for c in cores)):
+                            raise ValueError("cores: a non-empty list of whole CPU ids (0 or more)")
+                        engine.set_cores(cores)
+                    nice = req.get("nice")
+                    if nice is not None:
+                        if isinstance(nice, bool) or not isinstance(nice, int) or not -20 <= nice <= 19:
+                            raise ValueError("nice: a whole number from -20 to 19")
+                        engine.set_nice(nice)
+                    threads = req.get("threads")
+                    if threads is not None:
+                        if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+                            raise ValueError("threads: a whole number (1 or more); the engine restarts with -t N")
+                        engine.set_threads(threads)             # V4-5: the controlled restart keeps supervision
+                    self._json(200, engine.engine_snapshot())
                     return
                 if path.startswith("/v1/responses/"):        # nothing is stored
                     self._json(404, responses_error_body("this server keeps no responses (stateless); send the "

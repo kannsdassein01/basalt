@@ -243,6 +243,25 @@ and `504` when it did not answer in time. `basalt serve --debug` turns the recor
 says where the dumps go, and `--trace-gap-ms` lets a long decode gap dump it on its own
 ([diagnostics](configuration/diagnostics.md)).
 
+## Steering a CPU backend: `POST /cpu-engine`
+
+A config `backends` entry with a `process` block is supervised: Basalt starts its llama-server, restarts it when it
+crashes and ends it with the server. `POST /cpu-engine` steers it while it runs; the body names the backend and any
+of `cores`, `nice` and `threads` to change:
+
+```bash
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"backend": "decider", "cores": [0, 1, 2, 3], "nice": 10}' http://127.0.0.1:8080/cpu-engine
+```
+
+`cores` and `nice` apply at once to every thread of the engine; `threads` restarts the engine with `-t N` (llama-server
+has no runtime knob for it), so relayed requests see a seconds-long 502 window. The reply is the engine's state:
+`{"state": "running", "pid": 1234, "engine_restarts": 0}` — `state` one of `starting`, `running`, `restarting`,
+`stopped` or `failed`. Like the other control routes it needs `Content-Type: application/json` (else `415`), refuses
+a foreign `Origin` (`403`) and the configured API key; a bad value is a `400`, a backend without a supervised engine
+a `404`. `GET /cpu-engine` lists every backend's state and restart count; the same figures ride along in `/metrics`
+under `backends`.
+
 ## Memory floors
 
 Basalt refuses settings that would leave the machine without memory, and never shrinks what you asked for:

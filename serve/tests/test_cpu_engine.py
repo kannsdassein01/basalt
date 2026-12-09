@@ -1,6 +1,8 @@
-"""The supervised CPU engine: lifecycle, crash recovery, CPU controls, server-start wiring."""
+"""The supervised CPU engine: lifecycle, crash recovery, CPU controls, the control route, server-start wiring."""
 from __future__ import annotations
 
+import http.client
+import json
 import os
 import signal
 import socket
@@ -14,6 +16,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.cpu_backend import CpuBackend  # noqa: E402
 from serve.cpu_engine import CpuEngine  # noqa: E402
+from serve.handler import serve  # noqa: E402
+from serve.router import Router  # noqa: E402
+from serve.startup import Shared  # noqa: E402
 
 TMP = tempfile.TemporaryDirectory()
 FAKE_DIR = Path(TMP.name)
@@ -113,6 +118,45 @@ def snap(eng):
 
 def supervisor_threads(name):
     return [t for t in threading.enumerate() if t.name == f"cpu-engine-{name}"]
+
+
+CONTROL_KEY = "***"   # fixture key for the auth tests, never a credential
+
+
+def cmdline(pid):
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        return f.read().decode().split("\0")
+
+
+def control_server(backends, **shared_attrs):
+    """A running Basalt whose router holds `backends`; (httpd, port)."""
+    shared = Shared(None)
+    for key, value in shared_attrs.items():
+        setattr(shared, key, value)
+    router = Router([], shared=shared, registry=None, backends=backends)
+    httpd = serve(router, port=0)
+    return httpd, httpd.server_address[1]
+
+
+def stop_server(httpd):
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def call(port, method, target, body=None, headers=None):
+    """(status, parsed JSON) of a request to a running Basalt on `port`."""
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    try:
+        hdrs = dict(headers or {})
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            hdrs.setdefault("Content-Type", "application/json")
+        c.request(method, target, body=data, headers=hdrs)
+        r = c.getresponse()
+        return r.status, json.loads(r.read())
+    finally:
+        c.close()
 
 
 class Lifecycle(unittest.TestCase):
@@ -227,6 +271,101 @@ class Controls(unittest.TestCase):
         for t in tids(new):
             self.assertEqual(cpus_allowed(t), "0-1", f"tid {t} lost the cores across the restart")
             self.assertEqual(nice_of(t), 10, f"tid {t} lost the nice across the restart")
+
+
+@unittest.skipUnless(Path("/proc/self/task").is_dir() and (os.cpu_count() or 0) >= 2, "needs /proc and 2 CPUs")
+class ControlRoute(unittest.TestCase):
+    """POST/GET /cpu-engine: steering a supervised engine through the handler — the effect lands (V4-3),
+    the GET branch checks the key itself (V4-9), the own-page pattern guards the body (V4-18)."""
+
+    def setUp(self):
+        self.be = backend("decider")
+        self.eng = make_engine(self.be, free_port())
+        self.eng.start_engine()
+        self.addCleanup(self.eng.stop)
+        wait_until(lambda: snap(self.eng)["state"] == "running", what="the engine to run")
+        self.httpd, self.port = control_server([self.be])
+        self.addCleanup(stop_server, self.httpd)
+
+    def post(self, body, headers=None):
+        return call(self.port, "POST", "/cpu-engine", body, headers)
+
+    def test_cpu_engine_route_cores(self):
+        # V4-1: the route's cores land on EVERY thread. [0] is the provably restrictive mask: the
+        # machine's default already covers every CPU here, and a wider ask is clamped by the kernel.
+        status, reply = self.post({"backend": "decider", "cores": [0]})
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["state"], "running")            # the reply is the engine_snapshot
+        for t in tids(snap(self.eng)["pid"]):
+            self.assertEqual(cpus_allowed(t), "0", f"tid {t} missed the affinity sweep")
+
+    def test_cpu_engine_route_nice(self):
+        status, _ = self.post({"backend": "decider", "nice": 10})
+        self.assertEqual(status, 200)
+        for t in tids(snap(self.eng)["pid"]):
+            self.assertEqual(nice_of(t), 10, f"tid {t} missed the nice sweep")
+
+    def test_cpu_engine_route_threads_restart(self):
+        first = snap(self.eng)["pid"]
+        status, _ = self.post({"backend": "decider", "threads": 4})
+        self.assertEqual(status, 200)
+        pid = snap(self.eng)["pid"]
+        self.assertNotEqual(pid, first)                        # the threads change restarts the child (V4-5)
+        argv = cmdline(pid)
+        self.assertEqual(argv[argv.index("-t") + 1], "4")      # -t N reaches the new command line
+        os.kill(pid, signal.SIGKILL)                           # supervision kept: the crash is still recovered
+        wait_until(lambda: snap(self.eng)["engine_restarts"] >= 1 and snap(self.eng)["state"] == "running",
+                   what="crash recovery after the threads restart")
+        self.assertEqual(len(supervisor_threads("decider")), 1)
+
+    def test_cpu_engine_route_auth_post(self):
+        # the route inherits the global do_POST gate — both key states (BS10)
+        httpd, port = control_server([self.be], api_key=CONTROL_KEY)
+        self.addCleanup(stop_server, httpd)
+        status, _ = call(port, "POST", "/cpu-engine", {"backend": "decider", "nice": 5})
+        self.assertEqual(status, 401)                          # no key: the gate answers before the route
+        status, _ = call(port, "POST", "/cpu-engine", {"backend": "decider", "nice": 5},
+                         headers={"Authorization": "Bearer " + CONTROL_KEY})
+        self.assertEqual(status, 200)
+        status, _ = self.post({"backend": "decider", "nice": 5})
+        self.assertEqual(status, 200)                          # no key configured: the gate is inert
+
+    def test_cpu_engine_get_requires_key(self):
+        # V4-9: do_GET has no global gate; this branch checks _authorized itself
+        httpd, port = control_server([self.be], api_key=CONTROL_KEY)
+        self.addCleanup(stop_server, httpd)
+        status, _ = call(port, "GET", "/cpu-engine")
+        self.assertEqual(status, 401)
+        status, body = call(port, "GET", "/cpu-engine", headers={"Authorization": "Bearer " + CONTROL_KEY})
+        self.assertEqual(status, 200)
+        self.assertEqual([b["name"] for b in body["backends"]], ["decider"])
+        self.assertEqual(body["backends"][0]["state"], "running")
+        status, _ = call(self.port, "GET", "/cpu-engine")      # no key configured: the same check, inert
+        self.assertEqual(status, 200)
+
+    def test_cpu_engine_route_body_takes_effect(self):
+        # V4-3: the route parses the body — a bad value is a 400, a good one lands on every TID
+        status, _ = self.post({"backend": "decider", "nice": "10"})
+        self.assertEqual(status, 400)
+        status, reply = self.post({"backend": "decider", "nice": 7})
+        self.assertEqual(status, 200)
+        self.assertEqual(set(reply), {"state", "pid", "engine_restarts"})
+        for t in tids(snap(self.eng)["pid"]):
+            self.assertEqual(nice_of(t), 7)
+
+    def test_cpu_engine_route_rejects_unknown_backend(self):
+        status, body = self.post({"backend": "nope", "nice": 5})
+        self.assertEqual(status, 404)
+        self.assertIn("nope", body["error"]["message"])
+        status, _ = self.post({"nice": 5})
+        self.assertEqual(status, 400)                          # backend names the engine to steer
+
+    def test_cpu_engine_route_needs_json_content_type(self):
+        # V4-18: the own-page pattern — JSON content type or 415, foreign Origin or 403
+        status, _ = self.post({"backend": "decider", "nice": 5}, headers={"Content-Type": "text/plain"})
+        self.assertEqual(status, 415)
+        status, _ = self.post({"backend": "decider", "nice": 5}, headers={"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
 
 
 class WiringGuard(unittest.TestCase):
