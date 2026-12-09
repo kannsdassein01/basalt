@@ -303,6 +303,15 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
     return ConfigFile(server_argv, models, _backends(raw))
 
 
+def cpu_backends_from(ap: argparse.ArgumentParser, cli: list[str]) -> list:
+    """The config file's validated "backends" entries, or [] without --config: backends and their settings are
+    config-file-only (BS8)."""
+    a = ap.parse_known_args(cli)[0]
+    if not a.config:
+        return []
+    return load_config_file(a.config, ap).backends
+
+
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
     """parse_settings() for each model the server runs: the --config file's entries, else the command line's one.
     `refused(path, group)` says a model has no such engine flag; a top-level setting it refuses is left out of that model's

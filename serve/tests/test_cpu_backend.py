@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from serve.config import build_parser, load_config_file  # noqa: E402
+from serve.config import build_parser, cpu_backends_from, load_config_file  # noqa: E402
 from serve.cpu_backend import BackendError, CpuBackend  # noqa: E402
 from serve.handler import serve  # noqa: E402
 from serve.router import Router  # noqa: E402
@@ -376,6 +376,28 @@ class RelayAuthPrecedence(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertEqual(len(first.seen), 1)
         self.assertEqual(len(second.seen), 1)
+
+
+class Wiring(unittest.TestCase):
+    """F2/F4/BS8: the router exposes its backends; the config seam feeds them."""
+
+    def test_router_exposes_backends(self):
+        be = CpuBackend(entry(), shared_max_payload=SHARED_MAX_PAYLOAD)
+        router = Router([], shared=Shared(None), backends=[be])
+        self.assertEqual(router.cpu_backends, [be])
+
+    def test_router_backends_default_empty(self):
+        router = Router([], shared=Shared(None))
+        self.assertEqual(router.cpu_backends, [])
+
+    def test_cpu_backends_from_cli_path_empty(self):
+        ap = build_parser()
+        self.assertEqual(cpu_backends_from(ap, []), [])
+        self.assertEqual(cpu_backends_from(ap, ["--mock-engine"]), [])
+
+    def test_cpu_backends_from_config_file(self):
+        e = entry()
+        self.assertEqual(cpu_backends_from(build_parser(), ["--config", backends_cfg([e])]), [e])
 
 
 if __name__ == "__main__":

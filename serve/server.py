@@ -30,10 +30,11 @@ faulthandler.enable()   # a segfault leaves a Python traceback on stderr, before
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
-from serve.config import (build_parser, check_engine_flags,  # noqa: E402
+from serve.config import (build_parser, check_engine_flags, cpu_backends_from,  # noqa: E402
                           engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
+from serve.cpu_backend import CpuBackend  # noqa: E402
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
@@ -534,6 +535,7 @@ def main() -> int:
         settings = model_settings(ap, sys.argv[1:])
     except ValueError as e:
         fail(f"--config: {e}")
+    backends = cpu_backends_from(ap, sys.argv[1:])      # the config file's "backends"; [] without --config
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
@@ -611,7 +613,9 @@ def main() -> int:
                           Path(m.model).name if m.model else "basalt",
                           int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
                          for m, _, file_engine, cli_engine in settings])
-    router = Router([], shared=shared, registry=registry)
+    # the entries become CpuBackend relays under the shared request ceiling
+    router = Router([], shared=shared, registry=registry,
+                    backends=[CpuBackend(entry, shared.max_payload) for entry in backends])
     httpd = serve(router, host=a.host, port=a.port)
     here = url_host(a.host)
     # the one place the addresses and the APIs are printed: the server listens before the models are checked
