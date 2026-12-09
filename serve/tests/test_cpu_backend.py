@@ -87,6 +87,92 @@ class ConfigBackends(unittest.TestCase):
         self.rejects(entry(body_limit=-5), "body_limit")
 
 
+class ProcessConfig(unittest.TestCase):
+    """The optional "process" block: Basalt supervises the child it describes (task 2.12)."""
+
+    def process(self, **extra):
+        p = {"binary": "/usr/local/bin/llama-server", "model": "/models/pplx-decider.gguf",
+             "port": 8093, "host": "0.0.0.0", "threads": 16, "ctx": 32768, "np": 4,
+             "nice": 10, "env": {}}
+        p.update(extra)
+        return p
+
+    def rejects(self, process, needle=".process", urls=None):
+        e = entry(process=process)
+        if urls is not None:
+            e["urls"] = urls
+        with self.assertRaises(ValueError) as cm:
+            load_config_file(backends_cfg([e]), build_parser())
+        self.assertIn("backends[", str(cm.exception))
+        self.assertIn(needle, str(cm.exception))
+
+    def test_config_parses_process(self):
+        e = entry(process=self.process())
+        cfg = load_config_file(backends_cfg([e]), build_parser())
+        self.assertEqual(cfg.backends, [e])
+        # only binary and model are required; the rest takes the engine's defaults
+        minimal = entry(process={"binary": "/usr/bin/true", "model": "/m.gguf"})
+        self.assertEqual(load_config_file(backends_cfg([minimal]), build_parser()).backends, [minimal])
+        # the bounds are inclusive: nice -20..19, port 1..65535, cores 0..
+        bounds = entry(process=self.process(nice=-20, cores=[0, 27], port=65535),
+                       urls=["http://127.0.0.1:65535"])
+        self.assertEqual(load_config_file(backends_cfg([bounds]), build_parser()).backends, [bounds])
+
+    def test_config_rejects_process_not_object(self):
+        self.rejects("llama-server")
+        self.rejects([])
+        self.rejects(42)
+
+    def test_config_rejects_process_unknown_key(self):
+        self.rejects(self.process(bogus=1))
+
+    def test_config_rejects_process_binary(self):
+        p = self.process()
+        del p["binary"]
+        self.rejects(p, needle="binary")
+        self.rejects(self.process(binary=""), "binary")
+        self.rejects(self.process(binary="   "), "binary")
+        self.rejects(self.process(binary=42), "binary")
+
+    def test_config_rejects_process_model(self):
+        p = self.process()
+        del p["model"]
+        self.rejects(p, needle="model")
+        self.rejects(self.process(model=""), "model")
+        self.rejects(self.process(model=None), "model")
+
+    def test_config_rejects_process_host(self):
+        self.rejects(self.process(host=42), "host")
+        self.rejects(self.process(host=""), "host")
+
+    def test_config_rejects_process_port(self):
+        for bad in (0, 65536, -1, "8093", True, 8093.5):
+            self.rejects(self.process(port=bad), "port")
+
+    def test_config_rejects_process_sizes(self):
+        for key in ("threads", "ctx", "np", "batch", "ubatch"):
+            for bad in (0, -4, "16", True):
+                self.rejects(self.process(**{key: bad}), key)
+
+    def test_config_rejects_process_nice(self):
+        for bad in (20, -21, "10", True):
+            self.rejects(self.process(nice=bad), "nice")
+
+    def test_config_rejects_process_cores(self):
+        for bad in ([], [-1], [0, -2], ["0", 1], [1.5], "0,1", [True]):
+            self.rejects(self.process(cores=bad), "cores")
+
+    def test_config_rejects_process_env(self):
+        for bad in ([], "CUDA_VISIBLE_DEVICES=", {"K": 5}, {"K": None}):
+            self.rejects(self.process(env=bad), "env")
+
+    def test_config_rejects_process_urls_mismatch(self):
+        # V4-16: the health URL is derived from the process block, so urls[0] must reach it
+        self.rejects(self.process(port=9999), urls=["http://127.0.0.1:8093"], needle="urls[0]")
+        self.rejects(self.process(host="127.0.0.1"), urls=["http://10.0.0.5:8093"], needle="urls[0]")
+        self.rejects(self.process(), urls=["http://127.0.0.1"], needle="urls[0]")
+
+
 class BackendMatch(unittest.TestCase):
     def test_backend_match(self):
         be = CpuBackend(entry(), shared_max_payload=256 * 1024 * 1024)

@@ -9,6 +9,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from serve import ROOT
 from serve.engine.image_source import parse_url_host
@@ -194,13 +195,61 @@ def read_config(path: str) -> dict:
     return raw
 
 
-BACKEND_KEYS = {"name", "urls", "routes", "models", "timeout_s", "body_limit"}
+BACKEND_KEYS = {"name", "urls", "routes", "models", "timeout_s", "body_limit", "process"}
+# the keys of a backend's "process" block: what Basalt starts and supervises as a child
+PROCESS_KEYS = {"binary", "model", "host", "port", "threads", "ctx", "np", "batch", "ubatch", "nice", "cores", "env"}
+
+
+def _process(p, where: str, urls: list[str]) -> None:
+    """A backend's "process" block, validated: binary and model non-empty path strings, host a string, port a whole
+    number 1..65535, threads/ctx/np/batch/ubatch positive whole numbers, nice a whole number -20..19, cores a non-empty
+    list of whole numbers >= 0, env an object of string to string (the child's extra environment). The engine takes
+    the defaults for what is left out. ValueError naming backends[i].process for anything else, including a urls[0]
+    that cannot reach the child at its host:port (the health URL is derived from this block, not from urls)."""
+    if not isinstance(p, dict):
+        raise ValueError(f"{where}.process: an object")
+    extra = set(p) - PROCESS_KEYS
+    if extra:
+        raise ValueError(f"{where}.process: unexpected key {sorted(extra)[0]!r}")
+    for key in ("binary", "model"):
+        value = p.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{where}.process.{key}: a non-empty path string")
+    host = p.get("host", "127.0.0.1")
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError(f"{where}.process.host: a string")
+    port = p.get("port", 8093)
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"{where}.process.port: a whole number 1..65535")
+    for key in ("threads", "ctx", "np", "batch", "ubatch"):
+        value = p.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+            raise ValueError(f"{where}.process.{key}: a positive whole number")
+    nice = p.get("nice")
+    if nice is not None and (isinstance(nice, bool) or not isinstance(nice, int) or not -20 <= nice <= 19):
+        raise ValueError(f"{where}.process.nice: a whole number -20..19")
+    cores = p.get("cores")
+    if cores is not None and (not isinstance(cores, list) or not cores
+                              or not all(isinstance(c, int) and not isinstance(c, bool) and c >= 0 for c in cores)):
+        raise ValueError(f"{where}.process.cores: a non-empty list of whole numbers >= 0")
+    env = p.get("env")
+    if env is not None and (not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values())):
+        raise ValueError(f"{where}.process.env: an object of string values")
+    # a child bound to every interface is reached at loopback; urls[0] must name it or the bound host itself
+    reach = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    try:
+        up = urlsplit(urls[0])
+        up_port, up_host = up.port, up.hostname
+    except ValueError:
+        up_port = up_host = None
+    if up_port != port or up_host not in (host, reach):
+        raise ValueError(f"{where}.process: urls[0] {urls[0]!r} does not reach the child at {host}:{port}")
 
 
 def _backends(raw: dict) -> list[dict]:
     """The "backends" entries, validated: name unique and a string, urls a non-empty list of http(s) URLs, routes
     and models lists of strings (routes starting with "/"), timeout_s a positive number, body_limit a positive whole
-    number. ValueError naming backends[i] for anything else."""
+    number, and the optional "process" block per _process. ValueError naming backends[i] for anything else."""
     entries = raw.get("backends", [])
     if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
         raise ValueError('"backends" must be a list of {...} objects')
@@ -234,6 +283,9 @@ def _backends(raw: dict) -> list[dict]:
         limit = e.get("body_limit")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0):
             raise ValueError(f"{where}.body_limit: a positive whole number")
+        process = e.get("process")
+        if process is not None:
+            _process(process, where, urls)
     return entries
 
 
