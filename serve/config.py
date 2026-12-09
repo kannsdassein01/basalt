@@ -112,6 +112,7 @@ class ModelEntry:
 class ConfigFile:
     server_argv: list[str]
     models: list[ModelEntry]
+    backends: list[dict] = field(default_factory=list)
 
 
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
@@ -187,10 +188,53 @@ def read_config(path: str) -> dict:
         new = old.with_name(f"{old.stem}.v{CONFIG_VERSION}{old.suffix}")
         raise ValueError(f"Basalt requires v{CONFIG_VERSION} config, please upgrade: "
                          f"python3 {ROOT / 'tools/migrations/config_v1_to_v2.py'} {old} -o {new}")
-    extra = set(raw) - {"version", "server", "engine", "models"}
+    extra = set(raw) - {"version", "server", "engine", "models", "backends"}
     if extra:
         raise ValueError(f"unexpected key {sorted(extra)[0]!r}")
     return raw
+
+
+BACKEND_KEYS = {"name", "urls", "routes", "models", "timeout_s", "body_limit"}
+
+
+def _backends(raw: dict) -> list[dict]:
+    """The "backends" entries, validated: name unique and a string, urls a non-empty list of http(s) URLs, routes
+    and models lists of strings (routes starting with "/"), timeout_s a positive number, body_limit a positive whole
+    number. ValueError naming backends[i] for anything else."""
+    entries = raw.get("backends", [])
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError('"backends" must be a list of {...} objects')
+    seen: set[str] = set()
+    for i, e in enumerate(entries):
+        where = f"backends[{i}]"
+        extra = set(e) - BACKEND_KEYS
+        if extra:
+            raise ValueError(f"{where}: unexpected key {sorted(extra)[0]!r}")
+        name = e.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f'{where}: "name" names the backend')
+        if name in seen:
+            raise ValueError(f"{where}: duplicate name {name!r}")
+        seen.add(name)
+        urls = e.get("urls")
+        if not isinstance(urls, list) or not urls or not all(
+                isinstance(u, str) and u.startswith(("http://", "https://")) for u in urls):
+            raise ValueError(f"{where}.urls: a non-empty list of http(s) URLs")
+        for key in ("routes", "models"):
+            value = e.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise ValueError(f"{where}.{key}: a list of strings")
+        for route in e.get("routes", []):
+            if not route.startswith("/"):
+                raise ValueError(f'{where}.routes: {route!r} does not start with "/"')
+        timeout = e.get("timeout_s")
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                    or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError(f"{where}.timeout_s: a positive number")
+        limit = e.get("body_limit")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0):
+            raise ValueError(f"{where}.body_limit: a positive whole number")
+    return entries
 
 
 def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
@@ -256,7 +300,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         if vision_exe is not None and not isinstance(vision_exe, str):
             raise ValueError(f'{where}.vision-exe: expected a string path')
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, vision_exe))
-    return ConfigFile(server_argv, models)
+    return ConfigFile(server_argv, models, _backends(raw))
 
 
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
