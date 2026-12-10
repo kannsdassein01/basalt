@@ -135,7 +135,7 @@ header. The top of the page always shows:
 - With no model loaded, a slow field of basalt columns on its own (8 frames a second, paused while the tab is hidden, one still
   frame under reduced motion).
 
-Under it, four tabs (keys `1` to `4`, `L` for the logs, or `#tab=req|slots|hw|logs` in the address):
+Under it, five tabs (keys `1` to `5`, `L` for the logs, or `#tab=req|slots|hw|bk|logs` in the address):
 
 - Requests: the queue, the recent requests, tokens per request, the last request, the best since the server started, the
   conversation cache (`conversation`: `parked`, `bytes`, `evictions`, `refused`, `restored`, `restored_ms`) and the totals (`totals`).
@@ -143,6 +143,10 @@ Under it, four tabs (keys `1` to `4`, `L` for the logs, or `#tab=req|slots|hw|lo
   slots, compact rows. With no model loaded the cards stay, empty.
 - Hardware: each card's load, power, temperature, VRAM and PCIe traffic, and the CPU, RAM, disk reads, experts in VRAM, driver and
   uptime.
+- Backends: one card per CPU backend — its state (or `pure relay` for an entry without a `process` block), pid, restart count,
+  relayed count, errors, latency p50/p95 and its routes, models and urls ([CPU backends](configuration/backends.md)).
+  Read-only by decision: steering goes through [`POST /cpu-engine`](#steering-a-cpu-backend-post-cpu-engine). That limit covers
+  this tab alone — the page's GPU controls (the Load and Unload buttons, `POST /v1/load` and `POST /v1/unload`) are unaffected.
 - Logs: the console lines, all or warnings only. The engine's long cache lines are shown short (`cache: restored 187k tokens in
   912 ms`); the log and `/api/logs` keep the raw line. The footer always shows the newest line and the request and token totals.
 
@@ -246,8 +250,8 @@ says where the dumps go, and `--trace-gap-ms` lets a long decode gap dump it on 
 ## Steering a CPU backend: `POST /cpu-engine`
 
 A config `backends` entry with a `process` block is supervised: Basalt starts its llama-server, restarts it when it
-crashes and ends it with the server. `POST /cpu-engine` steers it while it runs; the body names the backend and any
-of `cores`, `nice` and `threads` to change:
+crashes and ends it with the server ([CPU backends](configuration/backends.md)). `POST /cpu-engine` steers it while it
+runs; the body names the backend and any of `cores`, `nice` and `threads` to change:
 
 ```bash
 curl -X POST -H 'Content-Type: application/json' \
@@ -255,12 +259,26 @@ curl -X POST -H 'Content-Type: application/json' \
 ```
 
 `cores` and `nice` apply at once to every thread of the engine; `threads` restarts the engine with `-t N` (llama-server
-has no runtime knob for it), so relayed requests see a seconds-long 502 window. The reply is the engine's state:
-`{"state": "running", "pid": 1234, "engine_restarts": 0}` — `state` one of `starting`, `running`, `restarting`,
-`stopped` or `failed`. Like the other control routes it needs `Content-Type: application/json` (else `415`), refuses
-a foreign `Origin` (`403`) and the configured API key; a bad value is a `400`, a backend without a supervised engine
-a `404`. `GET /cpu-engine` lists every backend's state and restart count; the same figures ride along in `/metrics`
-under `backends`.
+has no runtime knob for it), so relayed requests see a seconds-long 502 window. The restart is controlled and keeps
+supervision. The runtime changes reach every
+thread of the child by sweeping its thread ids under `/proc/<pid>/task`: an affinity or priority set on the process
+alone would hit only its main thread, while llama-server spawns its compute threads while loading. The reply is the
+engine's state: `{"state": "running", "pid": 1234, "engine_restarts": 0}` — `state` one of `starting`, `running`,
+`restarting`, `stopped` or `failed`. Like the other control routes it needs `Content-Type: application/json` (else
+`415`), refuses a foreign `Origin` (`403`) and the configured API key; a bad value is a `400`, a backend without a
+supervised engine a `404`. `GET /cpu-engine` lists every backend's state and restart count; the same figures ride
+along in `/metrics` under `backends`.
+
+`GET /cpu-engine` answers `{"backends": [...]}`, one snapshot per backend in config order: `name`, `relayed`,
+`errors`, `latency_p50_ms`, `latency_p95_ms`, `urls`, `routes` and `models` — and for a supervised backend `state`,
+`pid` and `engine_restarts`, reported by the engine itself (the single authority for those figures). A pure relay
+shows its urls, routes and models with no engine figures.
+
+Without `--api-key`, `POST /cpu-engine` is an unauthenticated control surface on the LAN — the adopted status quo.
+The route's checks stop a browser page of another site (a foreign `Origin` is refused, `403`) and a non-JSON body
+(`415`), but a plain `curl` from any host that can reach the port sends no `Origin` and passes, and the
+DNS-rebinding Host check lets IP addresses and localhost through. Hardening options: `--api-key KEY` on the command
+line (the key then guards this route and every other one), or firewall-scoping the port to trusted hosts.
 
 ## Memory floors
 
