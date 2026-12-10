@@ -240,6 +240,15 @@ class Http(unittest.TestCase):
             self.httpd.ui_state.close()
             self.assertEqual(r.read(), b"")
 
+    def test_ui_stream_carries_the_backends_block(self):
+        # Plan P1 Task 1.3: the steady-state frame lists the CPU backends — an empty list when
+        # none are configured (Router.metrics appends "backends" unconditionally, router.py:246-247).
+        with urllib.request.urlopen(self.base + "/api/state/stream", timeout=3) as r:
+            first = self.state_event(r)
+        self.assertIsInstance(first["backends"], list)
+        self.assertEqual(first["backends"], [])          # this fixture configures no backends
+        self.httpd.ui_state.close()
+
     def test_ui_stream_publishes_request_changes_before_periodic_tick(self):
         state = self.httpd.ui_state
         with urllib.request.urlopen(self.base + "/api/state/stream", timeout=3) as r:
