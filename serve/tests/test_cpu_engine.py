@@ -65,8 +65,9 @@ def free_port():
         return s.getsockname()[1]
 
 
-def backend(name="decider"):
-    return CpuBackend({"name": name, "urls": ["http://127.0.0.1:1"]}, 256 * 1024 * 1024)
+def backend(name="decider", routes=(), models=()):
+    return CpuBackend({"name": name, "urls": ["http://127.0.0.1:1"],
+                       "routes": list(routes), "models": list(models)}, 256 * 1024 * 1024)
 
 
 def process_block(port, **extra):
@@ -366,6 +367,18 @@ class ControlRoute(unittest.TestCase):
         self.assertEqual(status, 415)
         status, _ = self.post({"backend": "decider", "nice": 5}, headers={"Origin": "http://evil.example"})
         self.assertEqual(status, 403)
+
+    def test_snapshot_names_routes_and_models(self):
+        # Plan P1 Task 1.1: the snapshot names the routes and models the backend answers for
+        be = backend("decider", routes=["/v1/systemone"],
+                     models=["pplx-decider-flash-v1.3"])
+        httpd, port = control_server([be])
+        self.addCleanup(stop_server, httpd)
+        status, body = call(port, "GET", "/cpu-engine")
+        self.assertEqual(status, 200)
+        snap = body["backends"][0]
+        self.assertEqual(snap["routes"], ["/v1/systemone"])
+        self.assertEqual(snap["models"], ["pplx-decider-flash-v1.3"])
 
 
 class WiringGuard(unittest.TestCase):

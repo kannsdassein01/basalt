@@ -116,7 +116,8 @@ class CpuBackend:
             return round(s[min(len(s) - 1, int(len(s) * p))], 1) if s else None
 
         out = {"name": self.name, "relayed": relayed, "errors": errors,
-               "latency_p50_ms": pct(0.5), "latency_p95_ms": pct(0.95), "urls": list(self.urls)}
+               "latency_p50_ms": pct(0.5), "latency_p95_ms": pct(0.95), "urls": list(self.urls),
+               "routes": sorted(self.routes), "models": sorted(self.models)}
         if self._engine is not None:                  # V4-7: ONE authority for state/pid
             out.update(self._engine.engine_snapshot())   # state, pid, engine_restarts
         return out
