@@ -291,8 +291,8 @@ tr.live td { color: var(--accent); }
 .scard.quarter .secs { padding-top: 8px; }
 /* 4 slots: no strip; the sections sit centred in the card's height */
 .scard.quarter .secs { flex: 1; align-content: center; }
-.scard h4, .hw h4 { flex: none; display: flex; justify-content: space-between; gap: 8px; margin: 0; font: 500 12px/1.35 var(--font-mono); color: var(--fg-2); text-transform: uppercase; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.scard h4 span, .hw h4 span { text-transform: none; letter-spacing: 0; color: var(--fg-3); font-weight: 400; }
+.scard h4, .hw h4, .bk h4 { flex: none; display: flex; justify-content: space-between; gap: 8px; margin: 0; font: 500 12px/1.35 var(--font-mono); color: var(--fg-2); text-transform: uppercase; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scard h4 span, .hw h4 span, .bk h4 span { text-transform: none; letter-spacing: 0; color: var(--fg-3); font-weight: 400; }
 .scard .big { font: 400 12px/1.3 var(--font-mono); color: var(--fg-3); white-space: nowrap; }
 .scard .big b { font: 500 14px/1.2 var(--font-mono); color: var(--fg); }
 .scard .big b.hot { color: var(--accent); }
@@ -382,6 +382,18 @@ table.mini td { padding: 4px 8px 4px 0; font-size: 12px; line-height: 16px; bord
 .hw .sb-met { gap: 6px; }
 .hw .sb-ch { height: 34px; }
 .hw .gpus.n1 .sb-ch { height: 90px; }
+
+/* Backends: one card per CPU sidecar, two columns past 900px */
+.bk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+@media (min-width: 900px) { .bk { grid-template-columns: 1fr 1fr; gap: 24px 48px; } }
+.bk .blk { display: flex; flex-direction: column; gap: 8px; }
+.bk .srow { grid-template-columns: 118px minmax(0, 1fr) auto; }
+.bk-none { font: 400 12px/1 var(--font-mono); color: var(--fg-3); padding: 2px 0; }
+.bk-state[data-s="running"] { color: var(--ok); }
+.bk-state[data-s="starting"], .bk-state[data-s="restarting"] { color: var(--warn); }
+.bk-state[data-s="failed"] { color: var(--ember); }
+.bk-state[data-s="stopped"] { color: var(--fg-3); }
+
 /* Slots: two columns past 4 */
 .sl2 { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; height: 100%; }
 /* the slot rows fill the panel: they share its height, and the sparkline takes the width the numbers leave */

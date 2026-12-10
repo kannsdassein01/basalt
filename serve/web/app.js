@@ -648,6 +648,26 @@ function drawHw(hw, st, hist, eng) {
   html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`);
 }
 
+/* ---- Backends: one card per CPU sidecar, read-only by decision (09.12.) ---- */
+const BKW = { running: "Running", starting: "Starting", restarting: "Restarting",
+              stopped: "Stopped", failed: "Failed" };
+function drawBackends(bks) {
+  if (!bks.length) { html($("#p-bk"), `<div class="bk-none">No CPU backends configured.</div>`); return; }
+  html($("#p-bk"), `<div class="bk">` + bks.map(b => `
+    <div class="blk" data-bk="${esc(b.name)}">
+      <h4>${esc(b.name)} <span class="bk-state" data-s="${b.state ? esc(b.state) : "relay"}">${b.state ? (Object.hasOwn(BKW, b.state) ? BKW[b.state] : esc(b.state)) : "Relay"}</span></h4>
+      <div class="srow"><span>State</span><b>${b.state ? `${esc(b.state)}${num(b.pid) ? ` · pid ${b.pid}` : ""}` : "pure relay"}</b></div>
+      <div class="srow"><span>Restarts</span><b>${num(b.engine_restarts) ? b.engine_restarts : "-"}</b></div>
+      <div class="srow"><span>Relayed</span><b>${num(b.relayed) ? b.relayed : 0}</b></div>
+      <div class="srow"><span>Errors</span><b>${num(b.errors) ? b.errors : 0}</b></div>
+      <div class="srow"><span>Latency p50/p95</span><b>${num(b.latency_p50_ms) ? b.latency_p50_ms : "-"} / ${num(b.latency_p95_ms) ? b.latency_p95_ms : "-"} ms</b></div>
+      <div class="srow"><span>Routes</span><b>${(b.routes || []).map(esc).join(", ") || "-"}</b></div>
+      <div class="srow"><span>Models</span><b>${(b.models || []).map(esc).join(", ") || "-"}</b></div>
+      <div class="srow"><span>URLs</span><b>${(b.urls || []).map(esc).join(", ")}</b></div>
+      <!-- read-only (Entscheid 09.12.): keine Control-Reihe -->
+    </div>`).join("") + `</div>`);
+}
+
 /* ---- several models: the picker names the model and choosing an unloaded one loads it; Unload beside the name ---- */
 const WORD = { loaded: "Loaded", unloaded: "Load", loading: "Loading", failed: "Failed", starting: "Checking" };
 const rowWord = m => m.asleep && m.status.value === "loaded" ? "Asleep" : WORD[m.status.value] || m.status.value;
