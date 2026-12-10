@@ -681,21 +681,19 @@ function drawHw(hw, st, hist, eng) {
 }
 
 /* ---- Backends: one card per CPU sidecar, read-only by decision (09.12.) ---- */
-const BKW = { running: "Running", starting: "Starting", restarting: "Restarting",
-              stopped: "Stopped", failed: "Failed" };
 function drawBackends(bks) {
-  if (!bks.length) { html($("#p-bk"), `<div class="bk-none">No CPU backends configured.</div>`); return; }
+  if (!bks.length) { html($("#p-bk"), `<div class="bk-none">${esc(BTI18N.t('bk.none'))}</div>`); return; }
   html($("#p-bk"), `<div class="bk">` + bks.map(b => `
     <div class="blk" data-bk="${esc(b.name)}">
-      <h4>${esc(b.name)} <span class="bk-state" data-s="${b.state ? esc(b.state) : "relay"}">${b.state ? (Object.hasOwn(BKW, b.state) ? BKW[b.state] : esc(b.state)) : "Relay"}</span></h4>
-      <div class="srow"><span>State</span><b>${b.state ? `${esc(b.state)}${num(b.pid) ? ` · pid ${b.pid}` : ""}` : "pure relay"}</b></div>
-      <div class="srow"><span>Restarts</span><b>${num(b.engine_restarts) ? b.engine_restarts : "-"}</b></div>
-      <div class="srow"><span>Relayed</span><b>${num(b.relayed) ? b.relayed : 0}</b></div>
-      <div class="srow"><span>Errors</span><b>${num(b.errors) ? b.errors : 0}</b></div>
-      <div class="srow"><span>Latency p50/p95</span><b>${num(b.latency_p50_ms) ? b.latency_p50_ms : "-"} / ${num(b.latency_p95_ms) ? b.latency_p95_ms : "-"} ms</b></div>
-      <div class="srow"><span>Routes</span><b>${(b.routes || []).map(esc).join(", ") || "-"}</b></div>
-      <div class="srow"><span>Models</span><b>${(b.models || []).map(esc).join(", ") || "-"}</b></div>
-      <div class="srow"><span>URLs</span><b>${(b.urls || []).map(esc).join(", ")}</b></div>
+      <h4>${esc(b.name)} <span class="bk-state" data-s="${b.state ? esc(b.state) : "relay"}">${b.state ? esc(BTI18N.stateLabel(b.state)) : esc(BTI18N.t('bk.relay'))}</span></h4>
+      <div class="srow"><span>${esc(BTI18N.t('bk.state'))}</span><b>${b.state ? `${esc(b.state)}${num(b.pid) ? ` · pid ${b.pid}` : ""}` : esc(BTI18N.t('bk.pureRelay'))}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.restarts'))}</span><b>${num(b.engine_restarts) ? b.engine_restarts : "-"}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.relayed'))}</span><b>${num(b.relayed) ? b.relayed : 0}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.errors'))}</span><b>${num(b.errors) ? b.errors : 0}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.latency'))}</span><b>${num(b.latency_p50_ms) ? b.latency_p50_ms : "-"} / ${num(b.latency_p95_ms) ? b.latency_p95_ms : "-"} ms</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.routes'))}</span><b>${(b.routes || []).map(esc).join(", ") || "-"}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.models'))}</span><b>${(b.models || []).map(esc).join(", ") || "-"}</b></div>
+      <div class="srow"><span>${esc(BTI18N.t('bk.urls'))}</span><b>${(b.urls || []).map(esc).join(", ")}</b></div>
       <!-- read-only (Entscheid 09.12.): keine Control-Reihe -->
     </div>`).join("") + `</div>`);
 }
